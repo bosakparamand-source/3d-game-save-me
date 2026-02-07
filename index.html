@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>3D Smooth Street Runner</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #111; font-family: sans-serif; }
+        #ui-overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: rgba(0,0,0,0.7); z-index: 10; }
+        #score-board { position: absolute; top: 20px; width: 100%; text-align: center; color: gold; font-size: 30px; font-weight: bold; text-shadow: 2px 2px #000; display: none; pointer-events: none; }
+        button { padding: 15px 40px; font-size: 24px; background: #2ed573; color: white; border: none; border-radius: 50px; cursor: pointer; transition: 0.3s; box-shadow: 0 5px 15px rgba(0,0,0,0.5); }
+        button:hover { background: #ff4757; transform: scale(1.1); }
+        
+        /* Joystick Styles */
+        #joy-base { position: absolute; bottom: 50px; left: 50%; transform: translateX(-50%); width: 100px; height: 100px; background: rgba(255,255,255,0.1); border: 2px solid rgba(255,255,255,0.3); border-radius: 50%; display: none; }
+        #joy-knob { position: absolute; top: 25px; left: 25px; width: 50px; height: 50px; background: white; border-radius: 50%; }
+    </style>
+</head>
+<body>
+
+    <div id="score-board">SCORE: 0</div>
+
+    <div id="ui-overlay">
+        <h1 style="color: white; margin-bottom: 20px;">STREET RUNNER</h1>
+        <button onclick="startGame()">START GAME</button>
+        <p style="color: #aaa; margin-top: 15px;">Drag Left/Right to Move Smoothly</p>
+    </div>
+
+    <div id="joy-base"><div id="joy-knob"></div></div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.min.js"></script>
+
+    <script>
+        let scene, camera, renderer, player, road, bluesky;
+        let obstacles = [];
+        let gameActive = false;
+        let score = 0;
+        let targetLaneX = 0;
+        const laneWidth = 3.5;
+        
+        // Joystick Logic Variables
+        let isDragging = true;
+        let startX = 10;
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = bluesky
+            scene.fog = new THREE.Fog(0x1a1a2e, 10, 60); // Realistic Depth
+
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 5, 8);
+            camera.lookAt(0, 1, -5);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            document.body.appendChild(renderer.domElement);
+
+            // Realistic Lighting
+            const sun = new THREE.DirectionalLight(0xffffff, 1.5);
+            sun.position.set(5, 10, 5);
+            scene.add(sun);
+            scene.add(new THREE.AmbientLight(0x404040, 0.5));
+
+            // Road (Realistic Land)
+            const roadGeo = new THREE.PlaneGeometry(12, 2000);
+            const roadMat = new THREE.MeshStandardMaterial({ color: 0x222222 });
+            road = new THREE.Mesh(roadGeo, roadMat);
+            road.rotation.x = -Math.PI / 2;
+            scene.add(road);
+
+            // Character (Smooth Slider)
+            const bodyGeo = new THREE.CapsuleGeometry(0.5, 1, 4, 10);
+            const bodyMat = new THREE.MeshStandardMaterial({ color: 0x00d2ff });
+            player = new THREE.Mesh(bodyGeo, bodyMat);
+            player.position.y = 1;
+            scene.add(player);
+
+            setupControls();
+            animate();
+        }
+
+        function setupControls() {
+            const joyBase = document.getElementById('joy-base');
+            const joyKnob = document.getElementById('joy-knob');
+
+            const handleStart = (x) => { 
+                if(!gameActive) return;
+                isDragging = true; 
+                startX = x; 
+            };
+
+            const handleMove = (x) => {
+                if (!isDragging) return;
+                let diff = x - startX;
+                let visualMove = Math.max(Math.min(diff, 40), -40);
+                joyKnob.style.transform = `translateX(${visualMove}px)`;
+
+                // Threshold to switch lane
+                if (diff > 50 && targetLaneX < laneWidth) {
+                    targetLaneX += laneWidth;
+                    isDragging = false;
+                    resetKnob();
+                } else if (diff < -50 && targetLaneX > -laneWidth) {
+                    targetLaneX -= laneWidth;
+                    isDragging = false;
+                    resetKnob();
+                }
+            };
+
+            // Touch Events
+            window.addEventListener('touchstart', e => handleStart(e.touches[0].clientX));
+            window.addEventListener('touchmove', e => handleMove(e.touches[0].clientX));
+            window.addEventListener('touchend', resetKnob);
+            
+            // Mouse Events
+            window.addEventListener('mousedown', e => handleStart(e.clientX));
+            window.addEventListener('mousemove', e => handleMove(e.clientX));
+            window.addEventListener('mouseup', resetKnob);
+            
+            // Keyboard fallback
+            window.addEventListener('keydown', e => {
+                if(e.key === "ArrowLeft" && targetLaneX > -laneWidth) targetLaneX -= laneWidth;
+                if(e.key === "ArrowRight" && targetLaneX < laneWidth) targetLaneX += laneWidth;
+            });
+        }
+
+        function resetKnob() {
+            isDragging = false;
+            document.getElementById('joy-knob').style.transform = `translateX(0px)`;
+        }
+
+        function spawnCar() {
+            if (!gameActive) return;
+            const carGeo = new THREE.BoxGeometry(2, 1.2, 4);
+            const carMat = new THREE.MeshStandardMaterial({ color: Math.random() > 0.5 ? 0xff4757 : 0xfeca57 });
+            const car = new THREE.Mesh(carGeo, carMat);
+            
+            const lanes = [-laneWidth, 0, laneWidth];
+            car.position.set(lanes[Math.floor(Math.random()*3)], 0.6, -60);
+            scene.add(car);
+            obstacles.push(car);
+            
+            setTimeout(spawnCar, 1200 - Math.min(score, 500)); 
+        }
+
+        function startGame() {
+            document.getElementById('ui-overlay').style.display = 'none';
+            document.getElementById('score-board').style.display = 'block';
+            document.getElementById('joy-base').style.display = 'block';
+            gameActive = true;
+            spawnCar();
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            if (gameActive) {
+                // SMOOTH MOVEMENT (Interpolation)
+                // This makes the character slide smoothly to the target lane
+                player.position.x += (targetLaneX - player.position.x) * 0.12;
+
+                // Move obstacles and check collision
+                obstacles.forEach((car, i) => {
+                    car.position.z += 0.6 + (score/1000); // Speeds up as score increases
+
+                    if (Math.abs(car.position.z - player.position.z) < 1.5 && 
+                        Math.abs(car.position.x - player.position.x) < 1.5) {
+                        gameActive = false;
+                        alert("Crash! Your Score: " + Math.floor(score));
+                        location.reload();
+                    }
+
+                    if (car.position.z > 10) {
+                        scene.remove(car);
+                        obstacles.splice(i, 1);
+                    }
+                });
+
+                score += 0.2;
+                document.getElementById('score-board').innerText = "SCORE: " + Math.floor(score);
+                
+                // Ground Loop Effect
+                road.position.z += 0.6;
+                if(road.position.z > 500) road.position.z = 0;
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        init();
+    </script>
+</body>
+</html>
